@@ -9,10 +9,7 @@ COPY --from=xx / /
 RUN set -x && \
     apk --no-cache add \
     file \
-    gcc \
-    git \
-    make \
-    clang lld
+    git
 
 # setup the autoscaler build
 FROM base-builder AS autoscaler-builder
@@ -24,27 +21,18 @@ RUN git fetch --all --tags --prune
 RUN git checkout tags/${TAG} -b ${TAG}
 
 ARG TARGETPLATFORM
-RUN set -x && \
-    xx-apk add musl-dev gcc  lld 
 
 COPY go-mod-overrides ./go-mod-overrides
 RUN go-mod-overrides.sh ./go-mod-overrides
 
-ARG TARGETARCH
 RUN xx-go --wrap && \
-    GO_LDFLAGS="-linkmode=external -X ${PKG}/pkg/version.VERSION=${TAG}" \
+    GOFIPS140=v1.26.0 \
+    GO_LDFLAGS="-s -w -X ${PKG}/pkg/version.VERSION=${TAG}" \
     go-build-static.sh -gcflags=-trimpath=${GOPATH}/src -o . ./...
 RUN go-assert-static.sh cluster-proportional-autoscaler
-RUN if [ `xx-info arch` = "amd64" ]; then \
-    	go-assert-boring.sh cluster-proportional-autoscaler; \
-    fi
+RUN go-assert-fips.sh cluster-proportional-autoscaler
 RUN install cluster-proportional-autoscaler /usr/local/bin
 
-#strip needs to run on TARGETPLATFORM, not BUILDPLATFORM
-FROM ${GO_IMAGE} AS strip_binary
-COPY --from=autoscaler-builder /usr/local/bin/cluster-proportional-autoscaler /cluster-proportional-autoscaler
-RUN strip /cluster-proportional-autoscaler
-
 FROM scratch AS autoscaler
-COPY --from=strip_binary /cluster-proportional-autoscaler /cluster-proportional-autoscaler
+COPY --from=autoscaler-builder /usr/local/bin/cluster-proportional-autoscaler /cluster-proportional-autoscaler
 ENTRYPOINT ["/cluster-proportional-autoscaler"]
